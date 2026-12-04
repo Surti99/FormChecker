@@ -10,6 +10,8 @@ import cv2
 import mediapipe as mp
 import numpy as np
 
+from exercise_analysis import RepTracker
+
 
 def calculate_angle(first_landmark, middle_landmark, last_landmark) -> float:
     """Return the 0-180 degree angle at the middle MediaPipe landmark."""
@@ -75,10 +77,7 @@ def main() -> None:
     drawing_styles = mp.solutions.drawing_styles
     pose_module = mp.solutions.pose
     previous_time = time.perf_counter()
-    rep_count = 0
-    reached_curl_position = False
-    curl_in_progress = False
-    shoulder_baseline: float | None = None
+    tracker = RepTracker("Bicep Curl")
 
     try:
         with pose_module.Pose(
@@ -102,85 +101,29 @@ def main() -> None:
                 rgb_frame.flags.writeable = False
                 result = pose.process(rgb_frame)
 
-                if result.pose_landmarks:
-                    landmarks = result.pose_landmarks.landmark
-                    right_shoulder = landmarks[
-                        pose_module.PoseLandmark.RIGHT_SHOULDER.value
-                    ]
-                    right_elbow = landmarks[pose_module.PoseLandmark.RIGHT_ELBOW.value]
-                    right_wrist = landmarks[pose_module.PoseLandmark.RIGHT_WRIST.value]
-                    right_hip = landmarks[pose_module.PoseLandmark.RIGHT_HIP.value]
-                    elbow_angle = calculate_angle(
-                        right_shoulder, right_elbow, right_wrist
-                    )
-                    shoulder_angle = calculate_angle(
-                        right_hip, right_shoulder, right_elbow
-                    )
-
-                    # Arm the counter at the top of the curl, then count only
-                    # after the arm returns to full extension.
-                    if elbow_angle < 30.0:
-                        reached_curl_position = True
-                        curl_in_progress = True
-                    elif elbow_angle > 160.0:
-                        if reached_curl_position:
-                            rep_count += 1
-                        reached_curl_position = False
-                        curl_in_progress = False
-                        shoulder_baseline = shoulder_angle
-                    elif shoulder_baseline is not None:
-                        curl_in_progress = True
-
-                    if shoulder_baseline is None:
-                        shoulder_baseline = shoulder_angle
-
-                    shoulder_movement = abs(shoulder_angle - shoulder_baseline)
-                    bad_form = curl_in_progress and shoulder_movement > 20.0
-                    form_text = "Keep upper arm still!" if bad_form else "Good form"
-                    form_color = (0, 0, 255) if bad_form else (0, 255, 0)
-
+                frame_height, frame_width = frame.shape[:2]
+                pose_landmarks = result.pose_landmarks
+                elbow_angle = tracker.update(
+                    pose_landmarks.landmark if pose_landmarks else None,
+                    pose_module.PoseLandmark,
+                    frame_width,
+                    frame_height,
+                )
+                if pose_landmarks:
                     drawing.draw_landmarks(
                         frame,
-                        result.pose_landmarks,
+                        pose_landmarks,
                         pose_module.POSE_CONNECTIONS,
                         landmark_drawing_spec=drawing_styles.get_default_pose_landmarks_style(),
                     )
 
-                    frame_height, frame_width = frame.shape[:2]
-                    elbow_position = (
-                        max(0, min(frame_width - 1, int(right_elbow.x * frame_width))),
-                        max(30, min(frame_height - 1, int(right_elbow.y * frame_height))),
-                    )
-                    cv2.putText(
-                        frame,
-                        f"{elbow_angle:.0f} deg",
-                        elbow_position,
-                        cv2.FONT_HERSHEY_SIMPLEX,
-                        0.7,
-                        (0, 255, 255),
-                        2,
-                        cv2.LINE_AA,
-                    )
-                    cv2.putText(
-                        frame,
-                        f"Reps: {rep_count}",
-                        (12, 65),
-                        cv2.FONT_HERSHEY_SIMPLEX,
-                        0.9,
-                        (255, 255, 255),
-                        2,
-                        cv2.LINE_AA,
-                    )
-                    cv2.putText(
-                        frame,
-                        form_text,
-                        (12, 100),
-                        cv2.FONT_HERSHEY_SIMPLEX,
-                        0.8,
-                        form_color,
-                        2,
-                        cv2.LINE_AA,
-                    )
+                count_text = f"Reps: {tracker.reps}  Passed: {tracker.clean_reps}"
+                if elbow_angle is not None:
+                    count_text += f"  Elbow: {elbow_angle:.0f} deg"
+                cv2.putText(frame, count_text, (12, 65), cv2.FONT_HERSHEY_SIMPLEX,
+                            0.75, (0, 255, 255), 2, cv2.LINE_AA)
+                cv2.putText(frame, tracker.message, (12, 100), cv2.FONT_HERSHEY_SIMPLEX,
+                            0.75, (255, 255, 255), 2, cv2.LINE_AA)
 
                 current_time = time.perf_counter()
                 fps = 1.0 / max(current_time - previous_time, 1e-6)
